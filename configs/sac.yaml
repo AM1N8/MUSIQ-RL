@@ -1,0 +1,10 @@
+# Soft actor-critic: propose a point in the embedding space, play the closest candidate.
+training:
+  algorithm: sac
+  steps: 240000
+agent:
+  gamma: 0.9
+  learning_rate: 0.001
+  alpha_learning_rate: 0.003
+  target_entropy_scale: 0.5
+  n_step: 1

@@ -1,0 +1,13 @@
+# Conservative Q-learning: learns from a fixed log and never plays a track while training.
+training:
+  algorithm: cql
+  offline_transitions: 60000
+  offline_updates: 3000    # it overfits the log if left running for longer
+  offline_randomness: 0.4  # share of random plays in the logged system
+agent:
+  gamma: 0.9
+  learning_rate: 0.0002
+  target_tau: 0.005
+  batch_size: 256
+  n_step: 1
+  cql_alpha: 0.02          # see "Learning from logs alone" in the results: more is worse here

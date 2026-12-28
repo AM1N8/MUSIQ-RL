@@ -1,0 +1,15 @@
+# Double, dueling DQN with uniform replay.
+training:
+  algorithm: dqn
+  steps: 240000
+  buffer_size: 80000
+agent:
+  gamma: 0.9
+  learning_rate: 0.0002   # higher rates made longer horizons unstable
+  target_tau: 0.005
+  batch_size: 128
+  double: true
+  dueling: true
+  n_step: 1               # rewards arrive at every step, so longer returns only add variance
+  epsilon_fraction: 0.4
+  epsilon_end: 0.05

@@ -1,0 +1,12 @@
+# Proximal policy optimisation: the strongest agent here, and the app's default.
+training:
+  algorithm: ppo
+  steps: 240000
+agent:
+  gamma: 0.95       # look ahead about 20 tracks, most of a session
+  learning_rate: 0.0005
+  gae_lambda: 0.9
+  entropy: 0.01
+  ppo_clip: 0.2
+  ppo_epochs: 4
+  rollout: 16

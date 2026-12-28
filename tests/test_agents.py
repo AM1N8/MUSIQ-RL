@@ -1,390 +1,183 @@
-"""
-Unit Tests for RL Agents
-=========================
+import copy
 
-Comprehensive test suite for agents, networks, and buffers.
-"""
-
+import numpy as np
 import pytest
 import torch
-import numpy as np
-from pathlib import Path
-import tempfile
 
-from src.agents.dqn_agent import DQNAgent
-from src.agents.a2c_agent import A2CAgent
-from src.agents.sac_agent import SACAgent
-from src.replay_buffers.replay_buffer import (
-    ReplayBuffer, PrioritizedReplayBuffer, 
-    RolloutBuffer, NStepReplayBuffer
+from musiq.agents.base import NeuralAgent
+from musiq.agents.baselines import BayesianBandit, ContentAgent
+from musiq.agents.belief import BeliefModel
+from musiq.agents.dqn import CQLAgent, DQNAgent
+from musiq.agents.features import FEATURE_GROUPS, Featurizer
+from musiq.agents.networks import CandidateScorer
+from musiq.agents.registry import (
+    BASELINES,
+    LEARNERS,
+    CheckpointError,
+    create_baseline,
+    create_learner,
+    load_checkpoint,
 )
-from src.networks.networks import (
-    DuelingQNetwork, ActorCriticNetwork, 
-    GaussianPolicy, QNetwork
-)
+from musiq.config import AgentConfig, NetworkConfig
+from musiq.envs.music_env import SessionEnv
+from musiq.envs.session import Feedback, SessionBatch
+from musiq.training.replay import ReplayBuffer
+
+SMALL = NetworkConfig(hidden=16, state_dim=8)
 
 
-class TestDQNAgent:
-    """Tests for DQN agent"""
-    
-    @pytest.fixture
-    def agent(self):
-        """Create DQN agent for testing"""
-        return DQNAgent(
-            state_dim=10,
-            action_dim=5,
-            learning_rate=1e-3,
-            gamma=0.99,
-            buffer_size=1000,
-            batch_size=32,
-            device="cpu"
-        )
-    
-    def test_initialization(self, agent):
-        """Test agent initialization"""
-        assert agent.state_dim == 10
-        assert agent.action_dim == 5
-        assert agent.epsilon == 1.0
-        assert len(agent.replay_buffer) == 0
-    
-    def test_act(self, agent):
-        """Test action selection"""
-        state = np.random.randn(10)
-        
-        # Training mode (exploration)
-        action_train = agent.act(state, training=True)
-        assert isinstance(action_train, int)
-        assert 0 <= action_train < 5
-        
-        # Eval mode (exploitation)
-        agent.epsilon = 0.0
-        action_eval = agent.act(state, training=False)
-        assert isinstance(action_eval, int)
-    
-    def test_store_transition(self, agent):
-        """Test storing transitions"""
-        state = np.random.randn(10)
-        action = 2
-        reward = 1.0
-        next_state = np.random.randn(10)
-        done = False
-        
-        agent.store_transition(state, action, reward, next_state, done)
-        assert len(agent.replay_buffer) == 1
-    
-    def test_learn(self, agent):
-        """Test learning from experience"""
-        # Fill buffer with random transitions
+# -- features
+
+
+def test_feature_shapes_and_finiteness(catalog, sessions):
+    featurize = Featurizer(catalog)
+    state, items = featurize(sessions)
+    assert state.shape == (3, featurize.state_dim) and items.shape == (3, 12, featurize.item_dim)
+    assert torch.isfinite(state).all() and torch.isfinite(items).all()
+
+
+def test_feature_groups_cover_every_feature_once():
+    covered = sorted(i for columns in FEATURE_GROUPS.values() for i in columns)
+    assert covered == list(range(Featurizer.item_dim))
+
+
+def test_features_do_not_depend_on_the_rest_of_the_batch(catalog, sessions):
+    featurize = Featurizer(catalog)
+    together = featurize(sessions)
+    alone = featurize(SessionBatch(*(getattr(sessions, f)[[1]] for f in vars(sessions))))
+    for batched, single in zip(together, alone, strict=True):
+        assert torch.allclose(batched[[1]], single, atol=1e-6)
+
+
+# -- networks
+
+
+@pytest.mark.parametrize("encoder", ["mlp", "transformer"])
+def test_scores_follow_candidates_when_the_slate_is_shuffled(catalog, sessions, encoder):
+    net = CandidateScorer(NetworkConfig(hidden=16, state_dim=8, history_encoder=encoder), True)
+    state, items = Featurizer(catalog)(sessions)
+    order = torch.randperm(12)
+    assert torch.allclose(net(state, items)[:, order], net(state, items[:, order]), atol=1e-5)
+
+
+def test_transformer_actually_attends_to_the_order_of_events(catalog, sessions):
+    """The original "attention" ran over a sequence of length one, so it could not."""
+    config = NetworkConfig(hidden=16, state_dim=8, history_encoder="transformer")
+    net = CandidateScorer(config)
+    state, items = Featurizer(catalog)(sessions)
+    swapped = copy.deepcopy(sessions)
+    swapped.tracks[1, -2:] = sessions.tracks[1, [-1, -2]]
+    swapped.feedback[1, -2:] = sessions.feedback[1, [-1, -2]]
+    events = Featurizer(catalog)(swapped)[0][:, -8 * 18 :]
+    reordered = torch.cat([state[:, : -8 * 18], events], 1)  # change only the event sequence
+    assert not torch.allclose(net(state, items)[1], net(reordered, items)[1], atol=1e-4)
+
+
+# -- agents
+
+
+@pytest.mark.parametrize("name", [n for n in BASELINES if n != "oracle"])
+def test_baselines_score_every_candidate(name, catalog, sessions):
+    scores = create_baseline(name, catalog).score(sessions)
+    assert scores.shape == (3, 12) and np.isfinite(scores).all()
+
+
+@pytest.mark.parametrize("name", LEARNERS)
+def test_checkpoints_round_trip(name, catalog, sessions, tmp_path):
+    agent = create_learner(name, catalog, AgentConfig(network=SMALL), seed=1)
+    agent.save(tmp_path / "a.pt", {"seed": 1})
+    loaded, metadata = load_checkpoint(tmp_path / "a.pt", catalog)
+    assert isinstance(loaded, NeuralAgent) and metadata == {"seed": 1}
+    assert np.allclose(agent.score(sessions), loaded.score(sessions))
+
+
+def test_bad_checkpoints_raise_a_clear_error(catalog, tmp_path):
+    with pytest.raises(CheckpointError, match="No checkpoint"):
+        load_checkpoint(tmp_path / "missing.pt", catalog)
+    (tmp_path / "junk.pt").write_bytes(b"not a checkpoint")
+    with pytest.raises(CheckpointError, match="Cannot load"):
+        load_checkpoint(tmp_path / "junk.pt", catalog)
+
+
+def test_bandit_predicts_a_linear_preference_on_unheard_tracks(catalog):
+    """Thirty plays cannot pin down theta in 16 dimensions, but its predictions should be good."""
+    rng = np.random.default_rng(0)
+    batch = SessionBatch.start(np.zeros((1, 16)), np.array([12]), 1)
+    tracks = rng.integers(0, 400, 30)
+    affinity = catalog.embeddings @ catalog.embeddings[7]
+    batch.tracks[0] = tracks
+    batch.feedback[0] = np.where(affinity[tracks] > 0.2, Feedback.LIKE, Feedback.DISLIKE)
+    mean, covariance = BeliefModel(prior_precision=0.1).posterior(catalog, batch)
+    unheard = np.setdiff1d(np.arange(400), tracks)
+    predicted = catalog.embeddings[unheard] @ mean[0]
+    assert np.corrcoef(predicted, affinity[unheard])[0, 1] > 0.6
+    assert np.linalg.eigvalsh(covariance[0]).min() > 0
+
+
+def test_bandit_novelty_is_the_papers_formula_for_an_exact_repeat(catalog):
+    bandit = BayesianBandit(catalog, recovery=4.0)
+    batch = SessionBatch.start(np.zeros((1, 16)), np.array([12]), 1)
+    batch.candidates[0, 0] = 9
+    batch.push(np.array([9]), np.array([3]))
+    assert bandit.novelty(batch)[0, 0] == pytest.approx(1 - np.exp(-1 / 4), abs=1e-5)
+
+
+def test_bandit_does_not_tie_at_a_cold_start(catalog, sessions):
+    scores = BayesianBandit(catalog).score(sessions)[0]
+    assert scores.std() > 1e-3
+
+
+def test_freshness_penalises_more_of_the_same(catalog):
+    batch = SessionBatch.start(np.zeros((1, 16)), np.array([12]), 2)
+    batch.push(np.array([0]), np.array([4]))
+    batch.candidates[0] = [catalog.neighbours[0, 0], catalog.neighbours[0, 55]]
+    assert ContentAgent(catalog).act(batch)[0] == 0
+    assert ContentAgent(catalog, freshness=2.0).act(batch)[0] == 1
+
+
+def _batch(catalog, quick, gamma=0.9):
+    env = SessionEnv(catalog, quick, num_envs=16, seed=0)
+    buffer = ReplayBuffer(1000, 16, gamma=gamma)
+    for _ in range(20):
+        before = env.sessions
+        positions = np.random.default_rng(0).integers(0, 12, 16)
+        buffer.add(before, positions, env.step(positions))
+    return buffer.sample(128)
+
+
+@pytest.mark.parametrize("name", ["dqn", "cql"])
+def test_value_learning_fits_a_fixed_batch(name, catalog, quick):
+    config = AgentConfig(network=SMALL, learning_rate=3e-3, gamma=0.0, cql_alpha=0.01)
+    agent = create_learner(name, catalog, config)
+    batch = _batch(catalog, quick, gamma=0.0)
+    losses = [agent.learn(batch)[0]["loss"] for _ in range(150)]
+    assert losses[-1] < 0.5 * losses[0]
+
+
+def test_terminal_states_are_not_bootstrapped(catalog, quick):
+    agent = DQNAgent(catalog, AgentConfig(network=SMALL))
+    batch = _batch(catalog, quick)
+    batch.bootstrap[:] = 0
+    assert np.allclose(agent._targets(batch).numpy(), batch.returns)
+
+
+def test_cql_values_unseen_actions_below_logged_ones(catalog, quick):
+    batch = _batch(catalog, quick, gamma=0.0)
+    gap = {}
+    for alpha in (0.0, 1.0):
+        config = AgentConfig(network=SMALL, learning_rate=3e-3, cql_alpha=alpha)
+        torch.manual_seed(0)
+        agent = CQLAgent(catalog, config)
         for _ in range(100):
-            state = np.random.randn(10)
-            action = np.random.randint(0, 5)
-            reward = np.random.randn()
-            next_state = np.random.randn(10)
-            done = False
-            agent.store_transition(state, action, reward, next_state, done)
-        
-        # Learn
-        metrics = agent.learn()
-        assert 'loss' in metrics
-        assert 'epsilon' in metrics
-        assert isinstance(metrics['loss'], float)
-    
-    def test_save_load(self, agent):
-        """Test saving and loading"""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            save_path = Path(tmpdir) / "agent.pt"
-            
-            # Train a bit
-            for _ in range(50):
-                state = np.random.randn(10)
-                action = agent.act(state)
-                agent.store_transition(
-                    state, action, 1.0, np.random.randn(10), False
-                )
-            agent.learn()
-            
-            # Save
-            agent.save(str(save_path))
-            assert save_path.exists()
-            
-            # Create new agent and load
-            new_agent = DQNAgent(
-                state_dim=10, action_dim=5, device="cpu"
-            )
-            new_agent.load(str(save_path))
-            
-            # Check state matches
-            assert new_agent.training_step == agent.training_step
+            agent.learn(batch)
+        scores = agent.score(batch.sessions)
+        chosen = np.take_along_axis(scores, batch.positions[:, None], 1)[:, 0]
+        gap[alpha] = (chosen - scores.mean(1)).mean()
+    assert gap[1.0] > gap[0.0] + 0.2
 
 
-class TestA2CAgent:
-    """Tests for A2C agent"""
-    
-    @pytest.fixture
-    def agent(self):
-        """Create A2C agent for testing"""
-        return A2CAgent(
-            state_dim=10,
-            action_dim=5,
-            learning_rate=1e-3,
-            gamma=0.99,
-            n_steps=5,
-            device="cpu"
-        )
-    
-    def test_initialization(self, agent):
-        """Test agent initialization"""
-        assert agent.state_dim == 10
-        assert agent.action_dim == 5
-        assert agent.n_steps == 5
-    
-    def test_act(self, agent):
-        """Test action selection"""
-        state = np.random.randn(10)
-        action, value, log_prob = agent.act(state, training=True)
-        
-        assert isinstance(action, int)
-        assert 0 <= action < 5
-        assert isinstance(value, float)
-        assert isinstance(log_prob, float)
-    
-    def test_store_transition(self, agent):
-        """Test storing transitions"""
-        state = np.random.randn(10)
-        action = 2
-        reward = 1.0
-        value = 0.5
-        log_prob = -1.0
-        done = False
-        
-        agent.store_transition(state, action, reward, value, log_prob, done)
-        assert len(agent.rollout_buffer) == 1
-    
-    def test_learn(self, agent):
-        """Test learning"""
-        # Fill buffer
-        for _ in range(10):
-            state = np.random.randn(10)
-            action, value, log_prob = agent.act(state)
-            agent.store_transition(
-                state, action, 1.0, value, log_prob, False
-            )
-        
-        # Learn
-        metrics = agent.learn()
-        assert 'loss' in metrics
-        assert 'policy_loss' in metrics
-        assert 'value_loss' in metrics
-        assert 'entropy' in metrics
-
-
-class TestSACAgent:
-    """Tests for SAC agent"""
-    
-    @pytest.fixture
-    def agent(self):
-        """Create SAC agent for testing"""
-        return SACAgent(
-            state_dim=10,
-            action_dim=3,
-            learning_rate=1e-3,
-            gamma=0.99,
-            buffer_size=1000,
-            batch_size=32,
-            device="cpu"
-        )
-    
-    def test_initialization(self, agent):
-        """Test agent initialization"""
-        assert agent.state_dim == 10
-        assert agent.action_dim == 3
-        assert agent.alpha > 0
-    
-    def test_act(self, agent):
-        """Test action selection"""
-        state = np.random.randn(10)
-        action = agent.act(state, training=True)
-        
-        assert isinstance(action, np.ndarray)
-        assert action.shape == (3,)
-        assert np.all(action >= -1) and np.all(action <= 1)
-    
-    def test_store_transition(self, agent):
-        """Test storing transitions"""
-        state = np.random.randn(10)
-        action = np.random.randn(3)
-        reward = 1.0
-        next_state = np.random.randn(10)
-        done = False
-        
-        agent.store_transition(state, action, reward, next_state, done)
-        assert len(agent.replay_buffer) == 1
-    
-    def test_learn(self, agent):
-        """Test learning"""
-        # Fill buffer
-        for _ in range(100):
-            state = np.random.randn(10)
-            action = agent.act(state)
-            agent.store_transition(
-                state, action, 1.0, np.random.randn(10), False
-            )
-        
-        # Learn
-        metrics = agent.learn()
-        assert 'loss' in metrics
-        assert 'q1_loss' in metrics
-        assert 'q2_loss' in metrics
-        assert 'policy_loss' in metrics
-        assert 'alpha' in metrics
-
-
-class TestReplayBuffers:
-    """Tests for replay buffers"""
-    
-    def test_replay_buffer(self):
-        """Test standard replay buffer"""
-        buffer = ReplayBuffer(capacity=100, state_dim=10, action_dim=1)
-        
-        # Add transitions
-        for _ in range(50):
-            state = np.random.randn(10)
-            action = np.array([np.random.randint(0, 5)])
-            reward = np.random.randn()
-            next_state = np.random.randn(10)
-            done = False
-            buffer.add(state, action, reward, next_state, done)
-        
-        assert len(buffer) == 50
-        assert buffer.is_ready(32)
-        
-        # Sample batch
-        batch = buffer.sample(32)
-        states, actions, rewards, next_states, dones = batch
-        
-        assert states.shape == (32, 10)
-        assert actions.shape == (32, 1)
-        assert rewards.shape == (32, 1)
-    
-    def test_prioritized_replay_buffer(self):
-        """Test prioritized replay buffer"""
-        buffer = PrioritizedReplayBuffer(
-            capacity=100, state_dim=10, action_dim=1, alpha=0.6
-        )
-        
-        # Add transitions
-        for _ in range(50):
-            state = np.random.randn(10)
-            action = np.array([np.random.randint(0, 5)])
-            reward = np.random.randn()
-            next_state = np.random.randn(10)
-            done = False
-            buffer.add(state, action, reward, next_state, done)
-        
-        # Sample with priorities
-        batch = buffer.sample(32)
-        states, actions, rewards, next_states, dones, weights, indices = batch
-        
-        assert weights.shape == (32, 1)
-        assert len(indices) == 32
-        
-        # Update priorities
-        new_priorities = np.random.rand(32) + 0.1
-        buffer.update_priorities(indices, new_priorities)
-    
-    def test_rollout_buffer(self):
-        """Test rollout buffer"""
-        buffer = RolloutBuffer(capacity=100, state_dim=10, action_dim=1)
-        
-        # Add transitions
-        for _ in range(10):
-            state = np.random.randn(10)
-            action = np.random.randint(0, 5)
-            reward = np.random.randn()
-            value = np.random.randn()
-            log_prob = np.random.randn()
-            done = False
-            buffer.add(state, action, reward, value, log_prob, done)
-        
-        assert len(buffer) == 10
-        
-        # Get all data
-        batch = buffer.get()
-        states, actions, rewards, values, log_probs, dones = batch
-        
-        assert states.shape == (10, 10)
-        assert len(actions) == 10
-        
-        # Clear
-        buffer.clear()
-        assert len(buffer) == 0
-
-
-class TestNetworks:
-    """Tests for neural networks"""
-    
-    def test_dueling_q_network(self):
-        """Test Dueling Q-Network"""
-        net = DuelingQNetwork(
-            state_dim=10,
-            action_dim=5,
-            hidden_dims=[64, 32]
-        )
-        
-        state = torch.randn(4, 10)
-        q_values = net(state)
-        
-        assert q_values.shape == (4, 5)
-    
-    def test_actor_critic_network(self):
-        """Test Actor-Critic Network"""
-        net = ActorCriticNetwork(
-            state_dim=10,
-            action_dim=5,
-            hidden_dims=[64, 32]
-        )
-        
-        state = torch.randn(4, 10)
-        logits, value = net(state)
-        
-        assert logits.shape == (4, 5)
-        assert value.shape == (4, 1)
-    
-    def test_gaussian_policy(self):
-        """Test Gaussian Policy"""
-        policy = GaussianPolicy(
-            state_dim=10,
-            action_dim=3,
-            hidden_dims=[64, 64]
-        )
-        
-        state = torch.randn(4, 10)
-        
-        # Forward pass
-        mean, log_std = policy(state)
-        assert mean.shape == (4, 3)
-        assert log_std.shape == (4, 3)
-        
-        # Sample action
-        action, log_prob = policy.sample(state)
-        assert action.shape == (4, 3)
-        assert log_prob.shape == (4, 1)
-    
-    def test_q_network(self):
-        """Test Q-Network"""
-        net = QNetwork(
-            state_dim=10,
-            action_dim=3,
-            hidden_dims=[64, 64]
-        )
-        
-        state = torch.randn(4, 10)
-        action = torch.randn(4, 3)
-        q_value = net(state, action)
-        
-        assert q_value.shape == (4, 1)
-
-
-# Run tests
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+def test_belief_can_be_switched_off(catalog, sessions):
+    _, with_belief = Featurizer(catalog)(sessions)
+    _, without = Featurizer(catalog, belief=False)(sessions)
+    assert with_belief[1, :, -2:].any() and not without[..., -2:].any()
+    assert torch.equal(with_belief[..., :-2], without[..., :-2])
