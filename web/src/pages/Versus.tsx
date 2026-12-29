@@ -17,7 +17,7 @@ export function Versus() {
     return [...new Set(lineup)].slice(0, 3)
   })
   const [tastes, setTastes] = useState<string[]>([])
-  const [seed, setSeed] = useState(7)
+  const [seed, setSeed] = useState(2)
   const [game, setGame] = useState<Simulation>()
   const [shown, setShown] = useState(0)
   const [focus, setFocus] = useState<{ lane: number; step: number }>()

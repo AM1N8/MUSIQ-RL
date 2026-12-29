@@ -73,7 +73,7 @@ export function Results() {
           series={lineup.map((r) => ({ name: r.title, colour: KIND_COLOUR[r.kind], x: r.alive_by_position.map((_, k) => k + 1), y: r.alive_by_position }))}
         />
         <LineChart
-          title="Reward by position: learning the listener as it goes" xLabel="Track in the session" yLabel="Mean reward" height={260}
+          title="Reward of each track" xLabel="Track in the session" yLabel="Mean reward" height={260}
           series={lineup.map((r) => ({ name: r.title, colour: KIND_COLOUR[r.kind], x: r.reward_by_position.slice(0, positions).map((_, k) => k + 1), y: r.reward_by_position.slice(0, positions) }))}
         />
       </section>

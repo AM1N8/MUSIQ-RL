@@ -1,4 +1,4 @@
-# Proximal policy optimisation: the strongest agent here, and the app's default.
+# Proximal policy optimisation: the app's default. Level with A2C, ahead of the rest.
 training:
   algorithm: ppo
   steps: 240000

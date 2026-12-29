@@ -88,9 +88,10 @@ liked track or to the last few tracks.
 **A belief about the hidden taste.** Two of those twelve come from
 [`agents/belief.py`](../src/musiq/agents/belief.py), the Bayesian linear regression of
 [`papers/bandit.pdf`](papers/bandit.pdf): the reward it expects from the track given all reactions so far, and how
-unsure it is. The bandit acts on that posterior directly. The learning agents get it as an input, so they
-do not have to relearn inference and can spend their capacity on what the bandit cannot do:
-non-linear taste, and planning.
+unsure it is. The bandit acts on that posterior directly; the learning agents get it as an input. The idea
+was that they would not have to relearn inference. In the ablation it made no difference to PPO's score
+(section 6), so the other features evidently carry the same information. It stays because it is cheap and makes
+the explanations clearer.
 
 **Tracks are inputs, not outputs.** The original networks had one output per song, so nothing
 learned about one song carried over to the next. Here one network scores any (session, track) pair,
@@ -134,3 +135,35 @@ distance between the tracks of a session. *Catalog used* is the share of the cat
 once across all test sessions. *NDCG@10* compares the agent's ranking of the slate with the
 listener's true expected reaction. It is myopic by definition, so an agent that plans can score
 lower on it and still do better.
+
+## 6. What the ablations say
+
+Three training runs per variant, 5,000 test listeners. Rewards are per session, with the 95% interval in brackets.
+
+![The ablations as interval plots](images/ablations.png)
+
+| Question | Variant | Reward |
+|---|---|---|
+| **Does looking ahead help** when monotony drives listeners away? | γ = 0.95 | 2.74 (2.53 to 2.95) |
+| | γ = 0 | 2.61 (2.52 to 2.70) |
+| **And when it does not?** (`leave_weariness=0`) | γ = 0.95 | 3.27 (3.15 to 3.39) |
+| | γ = 0 | 3.32 (3.21 to 3.44) |
+| **Does the belief input help?** | With | 2.74 (2.53 to 2.95) |
+| | Without | 2.73 (2.64 to 2.83) |
+| **Does attention over the history help?** | Flattened (MLP) | 2.74 (2.53 to 2.95) |
+| | Transformer | 2.83 (2.74 to 2.92) |
+| **Learning from logs alone** | CQL, penalty 0.02 | 2.22 (2.01 to 2.42) |
+| | CQL, penalty 0.3 | 0.96 (0.92 to 1.00) |
+| | DQN on the same log | 2.22 (2.06 to 2.38) |
+| | The system that wrote the log | 0.54 (0.51 to 0.58) |
+
+- **Foresight is worth a little, and only where there is something to foresee.** All three far-sighted runs beat all
+  three myopic ones when monotony drives people away, by about 5%, but the intervals overlap. Where monotony is
+  harmless the advantage is gone. Most of the gain over the simple rules therefore comes from reading the
+  listener better, not from planning.
+- **Conservatism hurt.** CQL's penalty keeps a policy close to the logged one, and here the logged one is poor.
+  Because tracks are described by features, plain Q-learning already generalises to tracks the log
+  rarely shows. A log with no random plays at all did not change that in early tests.
+- **The transformer may be slightly better** and takes about twice as long to train. The simpler encoder is the default.
+
+What these agents leave on the table is large: the oracle, which reads minds, earns 6.70.

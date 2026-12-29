@@ -1,0 +1,184 @@
+[
+ {
+  "key": "planning",
+  "title": "Foresight when monotony drives listeners away",
+  "rows": [
+   {
+    "label": "Plans ahead (γ = 0.95)",
+    "return": 2.7394,
+    "low": 2.528,
+    "high": 2.951,
+    "length": 9.8968,
+    "skip_rate": 0.1439,
+    "per_seed": [
+     2.806,
+     2.759,
+     2.653
+    ]
+   },
+   {
+    "label": "Myopic (γ = 0)",
+    "return": 2.6062,
+    "low": 2.517,
+    "high": 2.695,
+    "length": 9.3439,
+    "skip_rate": 0.1406,
+    "per_seed": [
+     2.623,
+     2.585,
+     2.61
+    ]
+   }
+  ]
+ },
+ {
+  "key": "planning_calm",
+  "title": "Foresight when it does not",
+  "rows": [
+   {
+    "label": "Plans ahead (γ = 0.95)",
+    "return": 3.271,
+    "low": 3.148,
+    "high": 3.394,
+    "length": 11.7291,
+    "skip_rate": 0.142,
+    "per_seed": [
+     3.28,
+     3.291,
+     3.243
+    ]
+   },
+   {
+    "label": "Myopic (γ = 0)",
+    "return": 3.3219,
+    "low": 3.206,
+    "high": 3.437,
+    "length": 11.8698,
+    "skip_rate": 0.1393,
+    "per_seed": [
+     3.315,
+     3.307,
+     3.344
+    ]
+   }
+  ]
+ },
+ {
+  "key": "offline",
+  "title": "Learning from logs alone",
+  "rows": [
+   {
+    "label": "CQL, light penalty (0.02)",
+    "return": 2.217,
+    "low": 2.011,
+    "high": 2.423,
+    "length": 9.0555,
+    "skip_rate": 0.166,
+    "per_seed": [
+     2.257,
+     2.127,
+     2.267
+    ]
+   },
+   {
+    "label": "CQL, strong penalty (0.3)",
+    "return": 0.9604,
+    "low": 0.921,
+    "high": 0.999,
+    "length": 6.5165,
+    "skip_rate": 0.2415,
+    "per_seed": [
+     0.963,
+     0.957,
+     0.962
+    ]
+   },
+   {
+    "label": "DQN on the same log",
+    "return": 2.2166,
+    "low": 2.057,
+    "high": 2.376,
+    "length": 9.1671,
+    "skip_rate": 0.1686,
+    "per_seed": [
+     2.255,
+     2.15,
+     2.245
+    ]
+   },
+   {
+    "label": "The logged system",
+    "return": 0.5437,
+    "low": 0.51,
+    "high": 0.576,
+    "length": 6.0866,
+    "skip_rate": 0.291,
+    "per_seed": []
+   }
+  ]
+ },
+ {
+  "key": "belief",
+  "title": "A Bayesian estimate of taste as input",
+  "rows": [
+   {
+    "label": "With",
+    "return": 2.7394,
+    "low": 2.528,
+    "high": 2.951,
+    "length": 9.8968,
+    "skip_rate": 0.1439,
+    "per_seed": [
+     2.806,
+     2.759,
+     2.653
+    ]
+   },
+   {
+    "label": "Without",
+    "return": 2.7331,
+    "low": 2.636,
+    "high": 2.83,
+    "length": 9.9535,
+    "skip_rate": 0.1466,
+    "per_seed": [
+     2.753,
+     2.714,
+     2.732
+    ]
+   }
+  ]
+ },
+ {
+  "key": "encoder",
+  "title": "Reading the listening history",
+  "rows": [
+   {
+    "label": "Flattened (MLP)",
+    "return": 2.7394,
+    "low": 2.528,
+    "high": 2.951,
+    "length": 9.8968,
+    "skip_rate": 0.1439,
+    "per_seed": [
+     2.806,
+     2.759,
+     2.653
+    ]
+   },
+   {
+    "label": "Transformer",
+    "return": 2.8289,
+    "low": 2.743,
+    "high": 2.915,
+    "length": 10.0715,
+    "skip_rate": 0.1432,
+    "per_seed": [
+     2.831,
+     2.831,
+     2.825
+    ]
+   }
+  ]
+ }
+]
